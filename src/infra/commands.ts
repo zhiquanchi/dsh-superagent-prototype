@@ -54,7 +54,8 @@ function membership(error: unknown): unknown {
 }
 /**
  * Executes gh, lark-cli, and git subprocesses with deployment account credentials, timeouts, and abort signals.
- * Restricts GitHub API calls to the configured repository and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
+ * Scopes relative GitHub API paths to the configured repository when one is set, while allowing explicit `repos/<owner>/<repo>/...`
+ * paths to reach other repositories, and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
  */
 export class Commands {
   /**
@@ -72,8 +73,13 @@ export class Commands {
       return stdout
     } catch (error) { throw commandError(error, program) }
   }
-  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `api`, which is restricted to the configured repository and validates output. */
-  async gh<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(this.deployment.github.cli, args)) as T }
+  private get githubCli(): string {
+    const github = this.deployment.github
+    if (!github) throw new Error('GitHub is not configured on this deployment')
+    return github.cli
+  }
+  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `api`, which resolves repository paths and validates output. */
+  async gh<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(this.githubCli, args)) as T }
   /**
    * Calls the GitHub API on a path within the configured repository, validating JSON output when a schema is provided
    * or returning raw CLI output (such as raw files or `--include` headers) when omitted.
@@ -82,7 +88,8 @@ export class Commands {
   async api<T>(schema: z.ZodType<T>, path: string, ...flags: string[]): Promise<T>
   async api(path: string, ...flags: string[]): Promise<string>
   async api<T>(schema: z.ZodType<T> | string, ...rest: string[]): Promise<T | string> {
-    if (typeof schema === 'string') return this.run(this.deployment.github.cli, ['api', this.path(schema), ...rest])
+    const cli = this.githubCli
+    if (typeof schema === 'string') return this.run(cli, ['api', this.path(schema), ...rest])
     const [path = '', ...flags] = rest
     return schema.parse(await this.gh(['api', this.path(path), ...flags]))
   }
@@ -93,8 +100,11 @@ export class Commands {
   }
   private path(path: string): string {
     const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)
-    if (outside) throw new Error('GitHub calls are restricted to the configured repository')
-    return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
+    if (outside) throw new Error(`Invalid GitHub API path: ${path}`)
+    // An explicit repos/<owner>/<repo>/... path may address any repository; only relative paths default to the bound repository.
+    if (/^repos\/[^/]+\/[^/?#]+(\/|\?|$)/.test(path)) return path
+    if (this.repository) return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
+    return path
   }
   /**
    * Runs the Feishu bot's `lark-cli` and returns the JSON `data` payload.

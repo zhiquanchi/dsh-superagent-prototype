@@ -12,7 +12,7 @@ import { testDeployment } from './fixtures/deployment.ts'
 const sources = new SourceRegistry(() => SettingsSchema.parse({}))
 sources.register(feishuKind); sources.register(githubKind)
 const send = (commands: Commands, message: OutboundMessage) => sources.send(message, commands)
-const deployment = testDeployment({ github: { ...testDeployment().github, cli: '/path/agent-gh' } })
+const deployment = testDeployment({ github: { ...testDeployment().github!, cli: '/path/agent-gh' } })
 const REPOSITORY = deployment.repository
 const reply = { id: 'stable-operation', channel: githubChannel(8), text: 'Done', kind: 'reply' as const }
 describe('account-isolated operations', () => {
@@ -129,22 +129,34 @@ describe('Channels', () => {
 
 describe('GitHub calls', () => {
   const commands = () => new Commands(() => deployment, {}, new AbortController().signal)
-  it('go only to paths inside the configured repository, and validate what GitHub answers', async () => {
+  it('default relative paths to the configured repository, allow explicit cross-repo paths, and validate what GitHub answers', async () => {
     const value = commands()
     const run = vi.spyOn(value, 'run').mockResolvedValue('{"number":12,"title":"Login fails","extra":true}')
     expect(await value.api(z.looseObject({ number: z.number() }), 'issues/12')).toEqual({ number: 12, title: 'Login fails', extra: true })
     expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', `repos/${REPOSITORY}/issues/12`])
+    await value.api(z.unknown(), 'repos/other/gadgets/issues/7')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', 'repos/other/gadgets/issues/7'])
     await expect(value.api(z.looseObject({ number: z.string() }), 'issues/12')).rejects.toThrow()
     for (const path of ['../other/repo/issues', 'issues/../../x', '/repos/x/y', 'https://api.github.com/x']) {
-      await expect(value.api(z.unknown(), path)).rejects.toThrow('restricted to the configured repository')
+      await expect(value.api(z.unknown(), path)).rejects.toThrow('Invalid GitHub API path')
     }
-    expect(run).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(3)
     // An empty path targets the repository root.
     await value.api(z.unknown(), '')
     expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', `repos/${REPOSITORY}`])
     // Without a schema, api() returns the raw CLI stdout.
     run.mockResolvedValue('raw file')
     expect(await value.api('contents/README.md', '-H', 'Accept: application/vnd.github.raw')).toBe('raw file')
+  })
+  it('supports top-level API paths when no repository is bound, and fails clearly without a GitHub CLI', async () => {
+    const free = new Commands(() => testDeployment({ repository: '', github: { cli: '/path/agent-gh', login: 'agent-bot', noreply: '' } }), {}, new AbortController().signal)
+    const run = vi.spyOn(free, 'run').mockResolvedValue('{}')
+    await free.api(z.unknown(), 'repos/other/gadgets/issues/7')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', 'repos/other/gadgets/issues/7'])
+    await free.api(z.unknown(), 'notifications')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', 'notifications'])
+    const noGithub = new Commands(() => testDeployment({ repository: '', github: undefined }), {}, new AbortController().signal)
+    await expect(noGithub.api(z.unknown(), 'issues/1')).rejects.toThrow('GitHub is not configured')
   })
   it('read every page of a list, and skip and count an item that does not validate', async () => {
     const value = commands()

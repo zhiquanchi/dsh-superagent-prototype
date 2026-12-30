@@ -858,7 +858,18 @@ it('reports each setup problem where the operator fixes it, and checks the agent
   // git older than 2.32 ignores GIT_CONFIG_GLOBAL and reads the operator's configuration.
   answers = { ...valid, [HELPERS]: 'file:/home/me/.gitconfig\0!gh auth git-credential\0' }
   await needs('deployment', 'gitTooOld', {})
-  await needs('github', 'repositoryUnset', {}, { github: { repository: '' } })
+  // An empty repository is no longer a setup error: with a repository-bound github reset above restored, it completes setup.
+  answers = { ...valid }
+  const unbound = await restart({}, { github: { repository: '' } })
+  await unbound.ready
+  expect(unbound.configured()).toBe(true)
+  expect(unbound.deployment.repository).toBe('')
+  // Dropping GitHub entirely (empty repository and CLI, with the GitHub Source off) still reaches configured state.
+  const noGithub = await restart({}, { github: { repository: '', cli: '' } })
+  await noGithub.ready
+  expect(noGithub.configured()).toBe(true)
+  expect(noGithub.deployment.github).toBeUndefined()
+  expect(noGithub.deployment.repository).toBe('')
   // A broken Feishu bot leaves Feishu out and says why; GitHub work goes on.
   answers = { ...valid, [`${BOT()} config strict-mode`]: 'strict-mode: off (source: profile)' }
   const next = await restart()
